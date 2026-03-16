@@ -1,16 +1,54 @@
 import { useState, useEffect } from 'react'
-import { Layout, Input, Card, List, Spin, Typography, Space, Tag, Row, Col } from 'antd'
-import { SearchOutlined, LineChartOutlined, FileTextOutlined, BulbOutlined } from '@ant-design/icons'
+import { Layout, Spin, Typography, Space, Tag, Row, Col, Button, DatePicker, message, Card, List } from 'antd'
+import { LineChartOutlined, ReloadOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
 import { useStockStore } from './stores/stockStore'
-import { fetchStocks, fetchOhlc } from './services/api'
+import { fetchStocks, fetchOhlc, fetchNews, fetchAnalysis, seedStocks } from './services/api'
+import CandlestickChart from './components/CandlestickChart'
+import NewsPanel from './components/NewsPanel'
+import AIPanel from './components/AIPanel'
+import StockSelector from './components/StockSelector'
 import './App.css'
 
 const { Header, Content, Sider } = Layout
 const { Title, Text } = Typography
+const { RangePicker } = DatePicker
+
+interface NewsItem {
+  id: number
+  title: string
+  content?: string
+  pubDate: string
+  source: string
+  url?: string
+  sentiment?: 'bullish' | 'bearish' | 'neutral'
+  impactType?: string
+}
+
+interface AnalysisResult {
+  analysis: string
+  predictions: Array<{
+    horizon: string
+    prediction: 'up' | 'down' | 'neutral'
+    confidence: number
+  }>
+  similarDays: Array<{
+    date: string
+    similarity: number
+    priceChange: number
+  }>
+}
 
 function App() {
-  const { stocks, setStocks, selectedStock, selectStock, ohlcData, setOhlcData, loading, setLoading } = useStockStore()
-  const [searchText, setSearchText] = useState('')
+  const { stocks, setStocks, selectedStock, selectStock, ohlcData, setOhlcData, news, setNews, loading, setLoading } = useStockStore()
+  const [aiAnalysis, setAiAnalysis] = useState<string>('')
+  const [predictions, setPredictions] = useState<any[]>([])
+  const [similarDays, setSimilarDays] = useState<any[]>([])
+  const [analyzing, setAnalyzing] = useState(false)
+  const [dateRange, setDateRange] = useState<[string, string]>([
+    dayjs().subtract(30, 'day').format('YYYY-MM-DD'),
+    dayjs().format('YYYY-MM-DD')
+  ])
 
   // 加载股票列表
   useEffect(() => {
@@ -21,14 +59,22 @@ function App() {
   useEffect(() => {
     if (selectedStock) {
       loadOhlcData(selectedStock.symbol)
+      loadNews(selectedStock.symbol)
     }
   }, [selectedStock])
 
-  const loadStocks = async (search?: string) => {
+  const loadStocks = async () => {
     setLoading(true)
     try {
-      const data = await fetchStocks(search)
-      setStocks(data)
+      const data = await fetchStocks()
+      if (Array.isArray(data) && data.length === 0) {
+        // 尝试初始化种子数据
+        await seedStocks()
+        const retryData = await fetchStocks()
+        setStocks(retryData)
+      } else {
+        setStocks(data)
+      }
     } catch (error) {
       console.error('Failed to load stocks:', error)
     } finally {
@@ -39,7 +85,7 @@ function App() {
   const loadOhlcData = async (symbol: string) => {
     setLoading(true)
     try {
-      const data = await fetchOhlc(symbol)
+      const data = await fetchOhlc(symbol, dateRange[0], dateRange[1])
       setOhlcData(data.data || [])
     } catch (error) {
       console.error('Failed to load OHLC data:', error)
@@ -48,31 +94,72 @@ function App() {
     }
   }
 
-  const handleSearch = (value: string) => {
-    setSearchText(value)
-    loadStocks(value)
+  const loadNews = async (symbol: string) => {
+    try {
+      const data = await fetchNews(symbol, dateRange[0], dateRange[1])
+      setNews(data.news || [])
+    } catch (error) {
+      console.error('Failed to load news:', error)
+    }
   }
+
+  const handleAnalyze = async (startDate: string, endDate: string) => {
+    if (!selectedStock) return
+    
+    setAnalyzing(true)
+    try {
+      const result: AnalysisResult = await fetchAnalysis(selectedStock.symbol, startDate, endDate)
+      setAiAnalysis(result.analysis || '')
+      setPredictions(result.predictions || [])
+      setSimilarDays(result.similarDays || [])
+    } catch (error) {
+      console.error('Failed to analyze:', error)
+      message.error('分析失败')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
+
+  const handleDateRangeChange = (dates: any, dateStrings: [string, string]) => {
+    if (dates) {
+      setDateRange(dateStrings)
+      if (selectedStock) {
+        loadOhlcData(selectedStock.symbol)
+        loadNews(selectedStock.symbol)
+      }
+    }
+  }
+
+  const handleStockSelect = (stock: { symbol: string; name: string }) => {
+    selectStock(stock)
+    setAiAnalysis('')
+    setPredictions([])
+    setSimilarDays([])
+  }
+
+  // 转换新闻数据格式
+  const newsWithDate: NewsItem[] = news.map((n: any) => ({
+    ...n,
+    pubDate: n.pubDate || ''
+  }))
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
-      <Header style={{ background: '#001529', padding: '0 24px', display: 'flex', alignItems: 'center' }}>
-        <Title level={4} style={{ color: '#fff', margin: 0, marginRight: 32 }}>
+      <Header style={{ background: '#001529', padding: '0 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Title level={4} style={{ color: '#fff', margin: 0 }}>
           📈 港股资讯看板
         </Title>
-        <Input
-          placeholder="搜索股票 (代码/名称)"
-          prefix={<SearchOutlined />}
-          style={{ width: 300 }}
-          value={searchText}
-          onChange={(e) => handleSearch(e.target.value)}
-          onPressEnter={(e) => handleSearch((e.target as HTMLInputElement).value)}
-        />
+        <Space>
+          <StockSelector onSelect={handleStockSelect} value={selectedStock?.symbol} />
+          <Button icon={<ReloadOutlined />} onClick={loadStocks} shape="circle" />
+        </Space>
       </Header>
       
       <Layout>
         <Sider width={280} style={{ background: '#fff', borderRight: '1px solid #f0f0f0' }}>
-          <div style={{ padding: 16 }}>
+          <div style={{ padding: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Text strong>股票列表</Text>
+            <Tag>{stocks.length}</Tag>
           </div>
           <Spin spinning={loading}>
             <List
@@ -101,41 +188,65 @@ function App() {
           </Spin>
         </Sider>
         
-        <Content style={{ padding: '24px' }}>
+        <Content style={{ padding: '24px', background: '#f5f5f5' }}>
           {selectedStock ? (
-            <Row gutter={24}>
-              <Col span={16}>
+            <Row gutter={[24, 24]}>
+              <Col span={24}>
                 <Card 
-                  title={<Space><LineChartOutlined /> K线图</Space>}
-                  style={{ marginBottom: 24 }}
+                  title={
+                    <Space>
+                      <LineChartOutlined />
+                      {selectedStock.name} ({selectedStock.symbol})
+                      <RangePicker 
+                        value={[dayjs(dateRange[0]), dayjs(dateRange[1])]}
+                        onChange={handleDateRangeChange}
+                        allowClear={false}
+                      />
+                    </Space>
+                  }
                 >
                   {ohlcData.length > 0 ? (
-                    <div style={{ height: 400, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#999' }}>
-                      K线图组件开发中...
-                    </div>
+                    <CandlestickChart 
+                      data={ohlcData} 
+                      news={news.map((n: any) => ({ 
+                        date: n.pubDate?.split(' ')[0] || '', 
+                        title: n.title,
+                        sentiment: n.sentiment,
+                        impactType: n.impactType
+                      }))}
+                      onDateClick={(date) => {
+                        console.log('Date clicked:', date)
+                      }}
+                    />
                   ) : (
                     <div style={{ height: 400, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#999' }}>
-                      暂无行情数据
+                      {loading ? <Spin /> : '暂无行情数据'}
                     </div>
                   )}
                 </Card>
-                
-                <Card title={<Space><BulbOutlined /> AI 解读</Space>}>
-                  <div style={{ color: '#999' }}>
-                    选择日期区间，AI将分析涨跌原因...
-                  </div>
-                </Card>
               </Col>
               
-              <Col span={8}>
-                <Card 
-                  title={<Space><FileTextOutlined /> 新闻资讯</Space>}
-                  style={{ height: '100%' }}
-                >
-                  <div style={{ color: '#999' }}>
-                    新闻数据开发中...
-                  </div>
-                </Card>
+              <Col span={24}>
+                <Row gutter={24}>
+                  <Col span={16}>
+                    <AIPanel 
+                      predictions={predictions}
+                      similarDays={similarDays}
+                      aiAnalysis={aiAnalysis}
+                      loading={analyzing}
+                      onAnalyze={handleAnalyze}
+                    />
+                  </Col>
+                  
+                  <Col span={8}>
+                    <NewsPanel 
+                      news={newsWithDate}
+                      onNewsClick={(news) => {
+                        console.log('News clicked:', news)
+                      }}
+                    />
+                  </Col>
+                </Row>
               </Col>
             </Row>
           ) : (

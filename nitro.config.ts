@@ -5,4 +5,7 @@ export default defineNitroConfig({
     '/api/**': { cors: true }
   },
   preset: 'node-server',
+  srcDir: 'server',
+  imports: false,
+  external: ['./db/*'],
 })
